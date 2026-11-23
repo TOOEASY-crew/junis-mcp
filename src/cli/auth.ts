@@ -31,6 +31,22 @@ interface DeviceAuthResult {
   organization_id?: string;  // Workspace ID auto-created on first connection
 }
 
+export interface AuthenticateOptions {
+  /**
+   * Pair with an app built on Junis instead of signing in at junis.ai: no browser is opened, and the code is handed
+   * to this callback so the person can type it into that app, which approves it for their account.
+   */
+  onPairingCode?: (code: string, expiresInSeconds: number) => void;
+}
+
+/** "ABCDEFGHJK" → "ABCDE-FGHJK": easier to read aloud and type. The server ignores the dash. */
+export function formatPairingCode(code: string): string {
+  const clean = code.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  if (clean.length < 8) return clean;
+  const half = Math.ceil(clean.length / 2);
+  return `${clean.slice(0, half)}-${clean.slice(half)}`;
+}
+
 export async function authenticate(
   deviceName?: string,
   platform?: string,
@@ -39,6 +55,7 @@ export async function authenticate(
   existingDeviceKey?: string,
   existingToken?: string,
   oldDeviceKey?: string,
+  options: AuthenticateOptions = {},
 ): Promise<DeviceAuthResult> {
   // Poll secret (PKCE-style): the server only receives the hash (challenge), and only this process, which holds the verifier, can claim the token.
   // A leaked browser link (code) is therefore not enough to fetch the token. Older servers ignore this field and header, so login still works.
@@ -81,14 +98,19 @@ export async function authenticate(
     ? startData.verification_uri.replace(/^https?:\/\/[^/]+/, web)
     : startData.verification_uri;
 
-  // Notify the caller before opening the browser
-  onBrowserOpen?.(verificationUri);
+  if (options.onPairingCode) {
+    // 2a. App pairing: the person types the code into their app; junis.ai is not opened (they have no login there).
+    options.onPairingCode(formatPairingCode(startData.device_code), startData.expires_in);
+  } else {
+    // Notify the caller before opening the browser
+    onBrowserOpen?.(verificationUri);
 
-  // 2. Open the browser
-  try {
-    await open(verificationUri);
-  } catch {
-    console.warn(`\n⚠️  Could not open browser automatically. Please open the following URL manually:\n\n  ${verificationUri}\n`);
+    // 2. Open the browser
+    try {
+      await open(verificationUri);
+    } catch {
+      console.warn(`\n⚠️  Could not open browser automatically. Please open the following URL manually:\n\n  ${verificationUri}\n`);
+    }
   }
 
   // 3. Poll every `interval` seconds; must complete within `expires_in` seconds

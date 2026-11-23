@@ -3,7 +3,7 @@
 // Tool permission levels (legacy table, kept for API compatibility) plus the client-side policy gate:
 // checkPermission() now routes every call through ~/.junis/policy.json (deny_read_paths, deny_command_patterns,
 // read_only — see policy.ts) and throws PolicyError when the call is refused.
-import { evaluatePolicy, type PolicyDenial } from "./policy.js";
+import { evaluatePolicy, evaluateToolRules, type PolicyDenial } from "./policy.js";
 import { auditLog, summarizeArgs } from "./audit.js";
 
 export type PermissionLevel = "auto" | "confirm" | "deny";
@@ -21,7 +21,9 @@ export const toolPermissions: Record<string, PermissionLevel> = {
   list_directory:       "auto",
   list_processes:       "auto",
   search_code:          "auto",
-  // Interactive: confirmation recommended (currently runs like auto; UI integration planned)
+  // Interactive. This device runs them without asking: approval before a call is the platform's job (a per-agent
+  // confirmation list on the device link — the person answers in the conversation), and a tool this device should
+  // never run goes in deny_tools in ~/.junis/policy.json.
   browser_click:        "confirm",
   browser_type:         "confirm",
   browser_navigate:     "confirm",
@@ -73,7 +75,8 @@ export class PolicyError extends Error {
  * Permission check before running a tool.
  * - "deny" level throws PolicyError (no tool is currently at deny).
  * - Matching read_only / deny_read_paths / deny_command_patterns in ~/.junis/policy.json throws PolicyError.
- * - confirm level passes (user confirmation UI planned). Tools not in the list default to auto (pass).
+ * - confirm level passes here: the platform asks the person before the call when the agent's device link lists the
+ *   tool for confirmation. Tools not in the list default to auto (pass).
  */
 export function checkPermission(toolName: string, args: Record<string, unknown> = {}): void {
   const level = toolPermissions[toolName];
@@ -98,4 +101,30 @@ export function enforcePolicy(toolName: string, args: Record<string, unknown> = 
     auditLog({ tool: toolName, args: summarizeArgs(toolName, args), outcome: "denied", detail: (err as Error).message });
     throw err;
   }
+}
+
+/**
+ * Wrap a server's tool registration so the name-only rules (deny_tools, shared-folders mode) are checked before
+ * **every** tool runs — including the browser, desktop and device tools, whose handlers never call enforcePolicy.
+ * With neither setting in policy.json the wrapper lets every call through unchanged.
+ */
+export function gateTools<T extends { tool: (...args: any[]) => unknown }>(server: T): T {
+  const register = server.tool.bind(server);
+  (server as { tool: (...args: any[]) => unknown }).tool = (...args: any[]) => {
+    const name = args[0];
+    const last = args.length - 1;
+    if (typeof name === "string" && typeof args[last] === "function") {
+      const handler = args[last] as (...h: unknown[]) => unknown;
+      args[last] = async (...h: unknown[]) => {
+        const denial = evaluateToolRules(name);
+        if (denial) {
+          auditLog({ tool: name, args: summarizeArgs(name, {}), outcome: "denied", detail: denial.message });
+          throw new PolicyError(denial.message, denial);
+        }
+        return handler(...h);
+      };
+    }
+    return register(...args);
+  };
+  return server;
 }

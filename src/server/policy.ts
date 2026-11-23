@@ -8,6 +8,11 @@
 //   deny_command_patterns  extra regexes for execute_command / cron_create (built-in: catastrophic forms only)
 //   builtin_command_guards set false to drop the built-in command patterns (default true)
 //   read_only              true → every tool that writes files, runs commands or changes the system is refused
+//   allowed_paths          folders (not globs). When the list is not empty the device is in "shared folders" mode: file
+//                          tools work only inside these folders (symlinks followed, ~/.junis never), and every tool that
+//                          could reach other files another way (shell, scheduler, notebook execution, browser, desktop
+//                          control, clipboard, camera, screen) is refused. Default [] = no folder limit
+//   deny_tools             tool names this device never runs ("execute_command", or a prefix like "desktop_*"). Default []
 // A missing or invalid file means the built-in defaults; a user list replaces the built-in one
 // ("deny_read_paths": [] turns the read guard off). The file is re-read on every check so edits apply at once.
 import fs from "fs";
@@ -23,6 +28,8 @@ export interface Policy {
   deny_read_paths: string[];
   deny_command_patterns: string[];
   builtin_command_guards: boolean;
+  allowed_paths: string[];
+  deny_tools: string[];
 }
 
 export interface LoadedPolicy {
@@ -69,6 +76,8 @@ function defaults(): Policy {
     deny_read_paths: [...DEFAULT_DENY_READ_PATHS],
     deny_command_patterns: [],
     builtin_command_guards: true,
+    allowed_paths: [],
+    deny_tools: [],
   };
 }
 
@@ -104,6 +113,10 @@ export function loadPolicy(): LoadedPolicy {
   const cmds = stringList(obj.deny_command_patterns);
   if (cmds) policy.deny_command_patterns = cmds;
   if (typeof obj.builtin_command_guards === "boolean") policy.builtin_command_guards = obj.builtin_command_guards;
+  const folders = stringList(obj.allowed_paths);
+  if (folders) policy.allowed_paths = folders.filter((f) => f.trim() !== "");
+  const tools = stringList(obj.deny_tools);
+  if (tools) policy.deny_tools = tools.filter((t) => t.trim() !== "");
   return { policy, source: "file", path: file };
 }
 
@@ -315,6 +328,172 @@ export function fileUrlToLocalPath(url: string): string | null {
   }
 }
 
+// ── shared folders (allowed_paths) and tool deny list ────────────────────────────────────
+
+/**
+ * Tools that stay available in shared-folders mode: the ones whose every file access is the path they are given
+ * (checked below), plus notifications. Anything else can reach files another way — a shell command, a scheduled job,
+ * code in a notebook, a file:// page the browser reaches by a click or a script, the screen, the clipboard — so it is
+ * refused rather than half-limited.
+ */
+export const FOLDER_MODE_TOOLS: readonly string[] = [
+  "read_file",
+  "write_file",
+  "edit_block",
+  "list_directory",
+  "search_code",
+  "share_file",
+  "notebook_read",
+  "notebook_edit_cell",
+  "notebook_add_cell",
+  "notebook_delete_cell",
+  "notification_send",
+];
+
+const foldCase = (v: string): string => (CASE_INSENSITIVE_FS ? v.toLowerCase() : v);
+
+function isUnder(candidate: string, root: string): boolean {
+  const c = foldCase(candidate);
+  const r = foldCase(root).replace(/[\\/]+$/, "") || path.sep;
+  return c === r || c.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+}
+
+/** allowed_paths as absolute folders: "~" expanded, each in its lexical and realpath form. Cached per policy list. */
+const allowedRootsCache = new WeakMap<readonly string[], string[]>();
+
+function allowedRoots(policy: Policy): string[] {
+  let roots = allowedRootsCache.get(policy.allowed_paths);
+  if (!roots) {
+    const set = new Set<string>();
+    for (const entry of policy.allowed_paths) {
+      for (const expanded of expandHome(entry.trim())) {
+        if (!path.isAbsolute(expanded)) continue; // a relative folder would depend on where the daemon was started
+        for (const c of pathCandidates(expanded)) set.add(c);
+      }
+    }
+    roots = [...set];
+    allowedRootsCache.set(policy.allowed_paths, roots);
+  }
+  return roots;
+}
+
+/** This CLI's own folder (token, policy, audit log): never inside a shared folder, even when a parent of it is listed. */
+function isInsideJunisHome(candidate: string): boolean {
+  return homeDirs().some((h) => isUnder(candidate, path.join(h, ".junis")));
+}
+
+/**
+ * True when allowed_paths is empty (no folder limit) or the path lies inside one of the folders. Every spelling of
+ * the path must be inside — the path as written and the path after following symlinks — so a link inside a shared
+ * folder cannot lead out of it.
+ */
+export function isInsideAllowedPaths(filePath: string, policy: Policy = loadPolicy().policy): boolean {
+  if (policy.allowed_paths.length === 0) return true;
+  const roots = allowedRoots(policy);
+  return pathCandidates(filePath).every((c) => !isInsideJunisHome(c) && roots.some((r) => isUnder(c, r)));
+}
+
+/** The deny_tools entry a tool name matches (exact name, or a prefix written as "desktop_*"), or null. */
+export function matchesDenyTools(tool: string, policy: Policy = loadPolicy().policy): string | null {
+  for (const entry of policy.deny_tools) {
+    const pattern = entry.trim();
+    if (pattern === tool) return entry;
+    if (pattern.endsWith("*") && pattern.length > 1 && tool.startsWith(pattern.slice(0, -1))) return entry;
+  }
+  return null;
+}
+
+/** Rules that depend only on the tool's name (deny_tools, shared-folders mode). Checked before any tool runs. */
+export function evaluateToolRules(tool: string, loaded: LoadedPolicy = loadPolicy()): PolicyDenial | null {
+  const { policy, path: file } = loaded;
+  const where = `local policy (${file})`;
+  const denied = matchesDenyTools(tool, policy);
+  if (denied) {
+    return { tool, rule: "deny_tools", matched: denied, message: `Blocked by ${where}: ${tool} is listed in deny_tools ("${denied}"), so this device does not run it.` };
+  }
+  if (policy.allowed_paths.length > 0 && !FOLDER_MODE_TOOLS.includes(tool)) {
+    return {
+      tool,
+      rule: "allowed_paths",
+      message: `Blocked by ${where}: this device shares only the folders in allowed_paths, and ${tool} cannot be limited to a folder. File tools (read_file, write_file, edit_block, list_directory, search_code, share_file, notebook_read and the notebook cell editors) still work inside those folders.`,
+    };
+  }
+  return null;
+}
+
+/** Add, replace or remove settings in ~/.junis/policy.json, keeping every other key. An unreadable file is not overwritten. */
+export function updatePolicyFile(patch: Record<string, unknown>): { path: string; error?: string } {
+  const file = policyFilePath();
+  let current: Record<string, unknown> = {};
+  try {
+    if (fs.existsSync(file)) {
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { path: file, error: `${file} must contain a JSON object; fix or delete it first` };
+      current = parsed as Record<string, unknown>;
+    }
+  } catch (err) {
+    return { path: file, error: `cannot read ${file}: ${(err as Error).message}; fix or delete it first` };
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete current[key];
+    else current[key] = value;
+  }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(current, null, 2) + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    return { path: file, error: `cannot write ${file}: ${(err as Error).message}` };
+  }
+  return { path: file };
+}
+
+/** Folders given on the command line → absolute, existing directories (the realpath form), or the reason one is refused. */
+export function resolveSharedFolders(inputs: string[]): { folders: string[]; error?: string } {
+  const folders: string[] = [];
+  for (const raw of inputs) {
+    const expanded = raw === "~" || raw.startsWith("~/") ? path.join(os.homedir(), raw.slice(1)) : raw;
+    const abs = path.resolve(expanded);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(abs);
+    } catch {
+      return { folders: [], error: `${raw}: no such folder (create it first)` };
+    }
+    if (!stat.isDirectory()) return { folders: [], error: `${raw}: not a folder` };
+    const real = bestEffortRealpath(abs);
+    if (isInsideJunisHome(real) || homeDirs().some((h) => isUnder(path.join(h, ".junis"), real))) {
+      return { folders: [], error: `${raw}: this folder contains ~/.junis (the device's own token and policy). Share a folder for the assistant's files instead, for example ~/Documents/Assistant` };
+    }
+    if (!folders.includes(real)) folders.push(real);
+  }
+  return { folders };
+}
+
+/**
+ * The policy in effect, as lines for a person (`npx junis policy`, `npx junis status`). `onlyIfLimited` returns
+ * nothing when no folder limit, tool deny list or read_only is set, so a default device prints what it always did.
+ */
+export function describePolicy(opts: { onlyIfLimited?: boolean } = {}): string[] {
+  const { policy, source, path: file, error } = loadPolicy();
+  const limited = policy.allowed_paths.length > 0 || policy.deny_tools.length > 0 || policy.read_only;
+  if (opts.onlyIfLimited && !limited && !error) return [];
+  const lines: string[] = [];
+  if (error) lines.push(`Policy: ${error} — the built-in defaults are in effect`);
+  else if (!opts.onlyIfLimited) lines.push(`Policy file: ${file}${source === "default" ? " (not created; defaults in effect)" : ""}`);
+  if (policy.allowed_paths.length > 0) {
+    lines.push(`Shared folders only: ${policy.allowed_paths.join(", ")}`);
+    lines.push("  Shell, scheduler, notebook execution, browser, desktop, clipboard, camera and screen tools are refused.");
+  } else if (!opts.onlyIfLimited) {
+    lines.push("Folders: no limit (npx junis policy --folders <dir> shares only that folder)");
+  }
+  if (policy.deny_tools.length > 0) lines.push(`Tools never run: ${policy.deny_tools.join(", ")}`);
+  if (policy.read_only) lines.push("Read-only: tools that write files, run commands or change the system are refused");
+  if (!opts.onlyIfLimited) lines.push(`Files no tool may read: ${policy.deny_read_paths.length} pattern(s)`);
+  return lines;
+}
+
 // ── command guards ───────────────────────────────────────────────────────────────────────
 
 /** Built-in catastrophic forms only — anything a user might legitimately run must stay out of this list. */
@@ -410,7 +589,7 @@ const COMMAND_TOOLS = new Set(["execute_command", "cron_create"]);
 
 export interface PolicyDenial {
   tool: string;
-  rule: "read_only" | "deny_read_paths" | "deny_command_patterns";
+  rule: "read_only" | "deny_read_paths" | "deny_command_patterns" | "allowed_paths" | "deny_tools";
   matched?: string;
   subject?: string;
   message: string;
@@ -419,10 +598,26 @@ export interface PolicyDenial {
 export function evaluatePolicy(tool: string, args: Record<string, unknown> = {}, loaded: LoadedPolicy = loadPolicy()): PolicyDenial | null {
   const { policy, path: file } = loaded;
   const where = `local policy (${file})`;
+  const byName = evaluateToolRules(tool, loaded);
+  if (byName) return byName;
   if (policy.read_only && READ_ONLY_DENIED_TOOLS.includes(tool)) {
     return { tool, rule: "read_only", message: `Blocked by ${where}: read_only is true, so ${tool} is not allowed on this device.` };
   }
   const readPaths = FILE_READ_TOOLS[tool];
+  if (policy.allowed_paths.length > 0) {
+    // Shared-folders mode: every path a file tool is given (reads and write_file alike) must lie inside a shared folder.
+    const given = [...(readPaths ? readPaths(args) : []), ...(tool === "write_file" && typeof args.path === "string" ? [args.path] : [])];
+    for (const p of given) {
+      if (!isInsideAllowedPaths(p, policy)) {
+        return {
+          tool,
+          rule: "allowed_paths",
+          subject: p,
+          message: `Blocked by ${where}: "${p}" is outside the folders this device shares (allowed_paths: ${policy.allowed_paths.join(", ")}).`,
+        };
+      }
+    }
+  }
   if (readPaths) {
     for (const p of readPaths(args)) {
       const matched = isReadDenied(p, policy, DIRECTORY_READ_TOOLS.has(tool));

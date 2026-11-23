@@ -20,6 +20,8 @@ export interface JunisConfig extends LocalServerSettings {
   token: string;
   device_name: string;
   created_at: string;
+  /** true when this computer was connected with `npx junis --pair` (an app's user, no junis.ai login). */
+  paired_with_app?: boolean;
 }
 
 /** Changes to apply to the config: null deletes the key, undefined leaves it unchanged. */
@@ -27,7 +29,7 @@ export type LocalServerSettingsPatch = {
   [K in keyof LocalServerSettings]?: NonNullable<LocalServerSettings[K]> | null;
 };
 
-const CREDENTIAL_KEYS = ["device_key", "token", "device_name", "created_at"] as const;
+const CREDENTIAL_KEYS = ["device_key", "token", "device_name", "created_at", "paired_with_app"] as const;
 const LOCAL_KEYS = ["local_host", "local_port", "local_token", "local_relay_token"] as const;
 
 function readRaw(): Record<string, unknown> | null {

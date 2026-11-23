@@ -3,7 +3,7 @@
 import { program } from "commander";
 import { select } from "@inquirer/prompts";
 import { loadConfig, saveConfig, clearConfig, loadLocalServerSettings, saveLocalServerSettings, secureConfigDir, JunisConfig } from "./config.js";
-import { authenticate, ensureTeam, revokeDevice } from "./auth.js";
+import { authenticate, ensureTeam, revokeDevice, type AuthenticateOptions } from "./auth.js";
 import { RelayClient } from "../relay/client.js";
 import { startMCPServer, handleMCPRequest, setRelayClient } from "../server/mcp.js";
 import { startStdioServer } from "../server/stdio.js";
@@ -14,6 +14,7 @@ import { execSync } from "child_process";
 import { isRunning, startDaemon, stopDaemon, writePid, ServiceManager } from "./daemon.js";
 import { enforceEndpointsAtStartup, webUrlForDisplay } from "./endpoints.js";
 import { VERSION as version } from "../server/version.js";
+import { describePolicy, resolveSharedFolders, updatePolicyFile } from "../server/policy.js";
 import notifier from "node-notifier";
 
 /**
@@ -40,6 +41,27 @@ function notifyUser(title: string, message: string): void {
   } catch {
     /* notifications unavailable; ignore */
   }
+}
+
+/**
+ * App pairing (`npx junis --pair`): the options that make authenticate() show a code instead of opening junis.ai.
+ * The person types the code into the app they use (an app built on Junis); that app approves it for their account.
+ */
+function appPairingOptions(prefix = ""): AuthenticateOptions {
+  return {
+    onPairingCode: (code, expiresInSeconds) => {
+      console.log(`${prefix}─────────────────────────────────────────────────────`);
+      console.log(`${prefix} STEP 2 · Connect to your app`);
+      console.log(`${prefix}─────────────────────────────────────────────────────`);
+      console.log(`${prefix} Open the app, choose "Connect my computer" and enter this code:`);
+      console.log("");
+      console.log(`${prefix}     ${code}`);
+      console.log("");
+      console.log(`${prefix} The code works for ${Math.max(1, Math.round(expiresInSeconds / 60))} minutes. Share it with nobody else: whoever enters it`);
+      console.log(`${prefix} connects this computer to their account.`);
+      process.stdout.write(`${prefix} Waiting for the app ·`);
+    },
+  };
 }
 
 program
@@ -241,6 +263,7 @@ async function runForeground(config: JunisConfig, local: ResolvedLocalServer): P
         config.device_key,
         config.token,
         config.device_key,
+        config.paired_with_app ? appPairingOptions("[junis] ") : {},
       );
       config.token = authResult.token;
       saveConfig(config);
@@ -327,6 +350,7 @@ program
   .option("--token <value>", "Bearer token required on every POST /mcp (Authorization: Bearer <value>). Remembered in ~/.junis/config.json")
   .option("--no-token", "Forget a remembered token (--local on loopback only; refused in relay mode)")
   .option("--reset", "Clear existing credentials and re-login")
+  .option("--pair", "Connect this computer to an app built on Junis: shows a code to enter in that app instead of opening junis.ai")
   .option("--daemon", "Run in daemon mode (internal, used by launchd/systemd)")
   .option("--foreground", "Run in foreground mode (no prompt)")
   .option("--stdio", "Run as stdio transport (for MCP client integration)")
@@ -355,6 +379,7 @@ program
 
       const existingConfig = loadConfig();
       let config = options.reset ? null : existingConfig;
+      const pairWithApp = Boolean(options.pair || (!options.reset && existingConfig?.paired_with_app));
 
       const deviceName = config?.device_name
         ?? `${process.env["USER"] ?? "user"}'s ${getDeviceName()}`;
@@ -383,9 +408,10 @@ program
           existingConfig?.device_key,
           existingConfig?.token,
           existingConfig?.device_key,
+          pairWithApp ? appPairingOptions() : {},
         );
         console.log("");
-        console.log(` ✅ Authenticated as ${authResult.email ?? "your account"}`);
+        console.log(pairWithApp ? " ✅ Connected to your account in the app" : ` ✅ Authenticated as ${authResult.email ?? "your account"}`);
         console.log("");
 
         config = {
@@ -393,6 +419,7 @@ program
           token: authResult.token,
           device_name: deviceName,
           created_at: new Date().toISOString(),
+          ...(pairWithApp ? { paired_with_app: true } : {}),
         };
         saveConfig(config);
 
@@ -405,7 +432,11 @@ program
         console.log(" ◉ Status ....................... 🟢 online");
         console.log("");
 
-        if (authResult.agent_id) {
+        if (authResult.agent_id && pairWithApp) {
+          console.log(` ◉ Device linked ................ ${deviceName} → ${authResult.agent_name ?? "the app's assistant"}`);
+          console.log(" ◉ Limit what it may do ........ npx junis policy --folders <folder>");
+          console.log("");
+        } else if (authResult.agent_id) {
           const workspaceName = `${deviceName} Workspace`;
           console.log("─────────────────────────────────────────────────────");
           console.log(" STEP 4 · Create AI Team");
@@ -441,9 +472,10 @@ program
             oldDeviceKey,
             oldToken,
             oldDeviceKey,
+            pairWithApp ? appPairingOptions() : {},
           );
           console.log("");
-          console.log(` ✅ Authenticated as ${authResult.email ?? "your account"}`);
+          console.log(pairWithApp ? " ✅ Connected to your account in the app" : ` ✅ Authenticated as ${authResult.email ?? "your account"}`);
           console.log("");
 
           config = {
@@ -451,6 +483,7 @@ program
             token: authResult.token,
             device_name: deviceName,
             created_at: new Date().toISOString(),
+            ...(pairWithApp ? { paired_with_app: true } : {}),
           };
           saveConfig(config);
         }
@@ -513,6 +546,15 @@ program
         console.log("[junis daemon] Session expired - re-authentication required");
         // The LaunchAgent runs in the GUI session, so the browser does open, but a user who doesn't know why
         // tends to close it; the notification gives context (best effort).
+        if (config!.paired_with_app) {
+          // Connected through an app (no junis.ai login) and no terminal here to show a code: say what to do and stop.
+          notifyUser(
+            "Junis disconnected",
+            "This computer's connection to your app expired. Run npx junis --pair in a terminal and enter the code in the app."
+          );
+          console.error("[junis daemon] App pairing expired. Run npx junis --pair in a terminal.");
+          process.exit(1);
+        }
         notifyUser(
           "Junis: sign-in required",
           "Device session expired. Approve the sign-in in the browser window that just opened."
@@ -601,6 +643,7 @@ program
     // Authenticate
     const existingConfig = loadConfig();
     let config = options.reset ? null : existingConfig;
+    const pairWithApp = Boolean(options.pair || (!options.reset && existingConfig?.paired_with_app));
 
     const deviceName = config?.device_name
       ?? `${process.env["USER"] ?? "user"}'s ${getDeviceName()}`;
@@ -629,9 +672,10 @@ program
         existingConfig?.device_key,
         existingConfig?.token,
         existingConfig?.device_key,
+        pairWithApp ? appPairingOptions() : {},
       );
       console.log("");
-      console.log(` ✅ Authenticated as ${authResult.email ?? "your account"}`);
+      console.log(pairWithApp ? " ✅ Connected to your account in the app" : ` ✅ Authenticated as ${authResult.email ?? "your account"}`);
       console.log("");
 
       config = {
@@ -639,6 +683,7 @@ program
         token: authResult.token,
         device_name: deviceName,
         created_at: new Date().toISOString(),
+        ...(pairWithApp ? { paired_with_app: true } : {}),
       };
       saveConfig(config);
 
@@ -651,7 +696,11 @@ program
       console.log(" ◉ Status ....................... 🟢 online");
       console.log("");
 
-      if (authResult.agent_id) {
+      if (authResult.agent_id && pairWithApp) {
+        console.log(` ◉ Device linked ................ ${deviceName} → ${authResult.agent_name ?? "the app's assistant"}`);
+        console.log(" ◉ Limit what it may do ........ npx junis policy --folders <folder>");
+        console.log("");
+      } else if (authResult.agent_id) {
         const workspaceName = `${deviceName} Workspace`;
         console.log("─────────────────────────────────────────────────────");
         console.log(" STEP 4 · Create AI Team");
@@ -687,9 +736,10 @@ program
           oldDeviceKey,
           oldToken,
           oldDeviceKey,
+          pairWithApp ? appPairingOptions() : {},
         );
         console.log("");
-        console.log(` ✅ Authenticated as ${authResult.email ?? "your account"}`);
+        console.log(pairWithApp ? " ✅ Connected to your account in the app" : ` ✅ Authenticated as ${authResult.email ?? "your account"}`);
         console.log("");
 
         config = {
@@ -697,6 +747,7 @@ program
           token: authResult.token,
           device_name: deviceName,
           created_at: new Date().toISOString(),
+          ...(pairWithApp ? { paired_with_app: true } : {}),
         };
         saveConfig(config);
       }
@@ -773,6 +824,7 @@ program
       console.log(`   Device: ${config.device_name}`);
       console.log("   To start: npx junis");
     }
+    for (const line of describePolicy({ onlyIfLimited: true })) console.log(`   ${line}`);
     const localSettings = loadLocalServerSettings();
     // What a normal (junis.ai-connected) start would use; `--local` only uses local_token.
     const savedToken = savedTokenFor(localSettings, true)?.token;
@@ -781,6 +833,42 @@ program
       const port = localSettings.local_port ?? DEFAULT_PORT;
       console.log(`   Local MCP: ${endpointUrl(host, port)}${isLoopbackHost(host) ? "" : " (bind " + formatHostForUrl(host) + ")"}${savedToken ? " — bearer token required (npx junis token)" : ""}`);
     }
+  });
+
+program
+  .command("policy")
+  .description("Show or change what this device lets agents do (~/.junis/policy.json)")
+  .option("--folders <dirs...>", "Share only these folders: file tools work inside them, and shell, browser, desktop and other tools that could reach other files are refused")
+  .option("--all-folders", "Remove the folder limit (back to the default)")
+  .option("--deny-tools <names...>", "Tools this device never runs (a name, or a prefix such as desktop_*)")
+  .option("--allow-all-tools", "Clear the tool deny list")
+  .action((options: { folders?: string[]; allFolders?: boolean; denyTools?: string[]; allowAllTools?: boolean }) => {
+    const patch: Record<string, unknown> = {};
+    if (options.folders && options.allFolders) {
+      console.error("❌ Use either --folders or --all-folders, not both.");
+      process.exit(1);
+    }
+    if (options.folders) {
+      const resolved = resolveSharedFolders(options.folders);
+      if (resolved.error) {
+        console.error(`❌ ${resolved.error}`);
+        process.exit(1);
+      }
+      patch.allowed_paths = resolved.folders;
+    } else if (options.allFolders) {
+      patch.allowed_paths = undefined;
+    }
+    if (options.denyTools) patch.deny_tools = options.denyTools.map((t) => t.trim()).filter(Boolean);
+    else if (options.allowAllTools) patch.deny_tools = undefined;
+    if (Object.keys(patch).length > 0) {
+      const written = updatePolicyFile(patch);
+      if (written.error) {
+        console.error(`❌ ${written.error}`);
+        process.exit(1);
+      }
+      console.log(`✅ Saved ${written.path}. It applies from the next tool call; no restart needed.`);
+    }
+    for (const line of describePolicy()) console.log(line);
   });
 
 program

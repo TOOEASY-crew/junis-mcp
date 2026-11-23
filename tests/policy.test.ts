@@ -293,3 +293,126 @@ describe("evaluatePolicy / checkPermission", () => {
     assert.equal(perm.toolPermissions.execute_command, "confirm");
   });
 });
+
+describe("shared folders (allowed_paths) and deny_tools — 2026-11-21", () => {
+  const shared = path.join(tmpHome, "Assistant");
+  const outside = path.join(tmpHome, "Private");
+
+  before(() => {
+    fs.mkdirSync(shared, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, "diary.txt"), "secret");
+  });
+
+  test("defaults: both lists are empty and nothing changes for any tool", () => {
+    const { policy } = pol.loadPolicy();
+    assert.deepEqual(policy.allowed_paths, []);
+    assert.deepEqual(policy.deny_tools, []);
+    for (const tool of ["execute_command", "desktop_click", "browser_navigate", "camera_capture", "write_file"]) {
+      assert.equal(pol.evaluateToolRules(tool), null, tool);
+    }
+    assert.equal(perm.checkPermission("write_file", { path: path.join(outside, "x.txt") }), undefined);
+    assert.equal(pol.isInsideAllowedPaths("/anywhere/at/all"), true);
+  });
+
+  test("file tools work inside a shared folder and are refused outside it — reads and writes alike", () => {
+    writePolicy({ allowed_paths: [shared] });
+    for (const tool of ["read_file", "write_file", "edit_block", "share_file", "list_directory", "notebook_read"]) {
+      assert.equal(perm.checkPermission(tool, { path: path.join(shared, "notes", "a.txt") }), undefined, tool);
+      assert.throws(() => perm.checkPermission(tool, { path: path.join(outside, "diary.txt") }), /outside the folders this device shares/, tool);
+    }
+    assert.equal(perm.checkPermission("list_directory", { path: shared }), undefined, "the folder itself");
+    assert.equal(perm.checkPermission("search_code", { directory: shared }), undefined);
+    assert.throws(() => perm.checkPermission("search_code", { directory: tmpHome }), /outside/);
+    assert.throws(() => perm.checkPermission("read_file", { path: path.join(shared, "..", "Private", "diary.txt") }), /outside/, "a .. path");
+    assert.throws(() => perm.checkPermission("read_file", { path: shared + "-other/a.txt" }), /outside/, "a sibling whose name starts the same");
+  });
+
+  test("a symlink inside a shared folder cannot lead out of it", () => {
+    writePolicy({ allowed_paths: [shared] });
+    const link = path.join(shared, "link-to-diary");
+    fs.rmSync(link, { force: true });
+    fs.symlinkSync(path.join(outside, "diary.txt"), link);
+    assert.throws(() => perm.checkPermission("read_file", { path: link }), /outside/);
+    const dirLink = path.join(shared, "link-dir");
+    fs.rmSync(dirLink, { force: true });
+    fs.symlinkSync(outside, dirLink);
+    assert.throws(() => perm.checkPermission("write_file", { path: path.join(dirLink, "new.txt") }), /outside/, "a new file through a linked directory");
+  });
+
+  test("tools that cannot be limited to a folder are refused in shared-folders mode", () => {
+    writePolicy({ allowed_paths: ["~/Assistant"] });
+    for (const tool of ["execute_command", "cron_create", "cron_delete", "kill_process", "notebook_execute", "browser_navigate", "browser_evaluate",
+      "browser_click", "browser_upload", "desktop_click", "desktop_screenshot", "clipboard_read", "camera_capture", "screen_record", "list_processes"]) {
+      assert.throws(() => perm.checkPermission(tool, { command: "ls", url: "https://example.com" }), /cannot be limited to a folder/, tool);
+    }
+    assert.equal(perm.checkPermission("notification_send", {}), undefined);
+    assert.equal(perm.checkPermission("read_file", { path: path.join(shared, "a.txt") }), undefined, "~ in allowed_paths is expanded");
+  });
+
+  test("the device's own folder is never shared, even when a parent of it is listed", () => {
+    writePolicy({ allowed_paths: [tmpHome], deny_read_paths: [] });
+    assert.equal(perm.checkPermission("read_file", { path: path.join(outside, "diary.txt") }), undefined);
+    assert.throws(() => perm.checkPermission("write_file", { path: policyFile }), /outside/, "an agent cannot rewrite the policy");
+    assert.throws(() => perm.checkPermission("read_file", { path: path.join(tmpHome, ".junis", "config.json") }), /outside/);
+  });
+
+  test("the other rules still apply inside a shared folder", () => {
+    writePolicy({ allowed_paths: [tmpHome], read_only: true });
+    assert.throws(() => perm.checkPermission("write_file", { path: path.join(shared, "a.txt") }), /read_only/);
+    writePolicy({ allowed_paths: [tmpHome] });
+    assert.throws(() => perm.checkPermission("read_file", { path: path.join(tmpHome, ".ssh", "id_rsa") }), /deny_read_paths/);
+  });
+
+  test("deny_tools: exact names and prefixes, checked before anything else", () => {
+    writePolicy({ deny_tools: ["execute_command", "desktop_*", " ", "*"] });
+    assert.throws(() => perm.checkPermission("execute_command", { command: "ls" }), /deny_tools/);
+    assert.throws(() => perm.checkPermission("desktop_click", {}), /deny_tools/);
+    assert.equal(perm.checkPermission("read_file", { path: path.join(shared, "a.txt") }), undefined);
+    assert.equal(perm.checkPermission("browser_click", {}), undefined, 'a bare "*" is not a prefix and matches nothing');
+    assert.equal(pol.matchesDenyTools("desktop", pol.loadPolicy().policy), null);
+  });
+
+  test("gateTools checks the name-only rules before every tool, and is transparent by default", async () => {
+    const calls: string[] = [];
+    const registered = new Map<string, (...a: unknown[]) => unknown>();
+    const fake = { tool: (...args: any[]) => { registered.set(args[0], args[args.length - 1]); } };
+    perm.gateTools(fake);
+    fake.tool("desktop_click", "desc", {}, async (a: unknown) => { calls.push("desktop_click"); return { ok: a }; });
+    fake.tool("read_file", "desc", {}, async () => { calls.push("read_file"); return "content"; });
+    assert.deepEqual(await registered.get("desktop_click")!({ x: 1 }), { ok: { x: 1 } }, "no policy file: the handler runs with its arguments");
+    writePolicy({ deny_tools: ["desktop_*"] });
+    await assert.rejects(async () => registered.get("desktop_click")!({ x: 1 }), perm.PolicyError);
+    assert.equal(await registered.get("read_file")!({}), "content");
+    writePolicy({ allowed_paths: [shared] });
+    await assert.rejects(async () => registered.get("desktop_click")!({}), /cannot be limited to a folder/);
+    assert.deepEqual(calls, ["desktop_click", "read_file"], "a refused call never reaches the handler");
+  });
+
+  test("updatePolicyFile keeps the other keys and refuses to overwrite a file it cannot read", () => {
+    writePolicy({ read_only: true, deny_command_patterns: ["curl"] });
+    assert.equal(pol.updatePolicyFile({ allowed_paths: [shared] }).error, undefined);
+    assert.deepEqual(JSON.parse(fs.readFileSync(policyFile, "utf-8")), { read_only: true, deny_command_patterns: ["curl"], allowed_paths: [shared] });
+    pol.updatePolicyFile({ allowed_paths: undefined });
+    assert.deepEqual(JSON.parse(fs.readFileSync(policyFile, "utf-8")), { read_only: true, deny_command_patterns: ["curl"] });
+    writePolicy("{ broken");
+    assert.match(pol.updatePolicyFile({ allowed_paths: [shared] }).error ?? "", /fix or delete it first/);
+    assert.equal(fs.readFileSync(policyFile, "utf-8"), "{ broken", "left as it was");
+  });
+
+  test("resolveSharedFolders: existing folders only, never one that contains the device's own folder", () => {
+    assert.deepEqual(pol.resolveSharedFolders([shared, "~/Assistant"]).folders, [fs.realpathSync.native(shared)]);
+    assert.match(pol.resolveSharedFolders([path.join(tmpHome, "nope")]).error ?? "", /no such folder/);
+    assert.match(pol.resolveSharedFolders([path.join(outside, "diary.txt")]).error ?? "", /not a folder/);
+    assert.match(pol.resolveSharedFolders(["~"]).error ?? "", /contains ~\/\.junis/);
+    assert.match(pol.resolveSharedFolders([path.join(tmpHome, ".junis")]).error ?? "", /contains ~\/\.junis/);
+  });
+
+  test("describePolicy: silent for an unlimited device when asked only for limits", () => {
+    assert.deepEqual(pol.describePolicy({ onlyIfLimited: true }), []);
+    writePolicy({ allowed_paths: [shared], deny_tools: ["camera_capture"] });
+    const lines = pol.describePolicy({ onlyIfLimited: true }).join("\n");
+    assert.match(lines, /Shared folders only: .*Assistant/);
+    assert.match(lines, /Tools never run: camera_capture/);
+  });
+});

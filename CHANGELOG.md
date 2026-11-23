@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Shared-folders mode** (`allowed_paths` in `~/.junis/policy.json`, or `npx junis policy --folders <dir>`).
+  File tools work only inside the listed folders — reads and `write_file` alike, symbolic links followed,
+  `~/.junis` never — and every tool that could reach other files another way (shell, scheduler, notebook
+  execution, browser, desktop control, clipboard, camera, screen, process list) is refused. Meant for a
+  personal assistant that may keep files in one folder and do nothing else on the computer. Off by default:
+  with no `allowed_paths` nothing changes.
+- **`deny_tools`**: tool names (or a prefix such as `desktop_*`) this device never runs. It is checked before
+  every tool, including the browser, desktop and device tools that the policy file did not reach before.
+- **`npx junis --pair`** connects this computer to an app built on Junis, for people who have an account in
+  that app and none at junis.ai. It shows a code to type into the app ("Connect my computer") instead of
+  opening the junis.ai sign-in page; the app approves the code for the person's account. The computer is then
+  used only in that person's own conversations. When such a connection expires, the background service shows a
+  notification and stops instead of opening a sign-in page that person cannot use. Needs a Junis server with
+  app-user device pairing (`POST /api/external/me/devices/pair`).
+- **`npx junis policy`** shows the policy in effect and sets the two lists (`--folders`, `--all-folders`,
+  `--deny-tools`, `--allow-all-tools`), keeping every other key of the file; a file it cannot parse is not
+  overwritten. `npx junis status` adds the limits when any is set.
+
+### Changed
+- The "confirm" level in the permission table is documented as what it is: the device runs those tools
+  without asking, and approval before a call is done on junis.ai (an agent's device link lists the tools
+  that ask first; the person answers in the conversation). The README no longer says a local prompt is planned.
+
 ## 0.5.4 — 2026-11-09
 
 Same code as 0.5.3. The 0.5.3 upload was held by the registry for a while and refused again (409), so the release was cut as 0.5.4; 0.5.3 appeared later and is identical.

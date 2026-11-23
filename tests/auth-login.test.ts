@@ -7,7 +7,7 @@ import childProcess from "node:child_process";
 
 process.env.JUNIS_API_URL = "https://api.test.invalid";
 process.env.JUNIS_ALLOW_CUSTOM_SERVER = "1"; // a non-junis.ai host needs the explicit opt-in (endpoint guard)
-const { authenticate } = await import("../src/cli/auth.js");
+const { authenticate, formatPairingCode } = await import("../src/cli/auth.js");
 
 const realFetch = globalThis.fetch;
 const realSpawn = childProcess.spawn;
@@ -62,5 +62,53 @@ describe("authenticate", () => {
     await authenticate("a", "macos");
     assert.equal(challenges.length, 2);
     assert.notEqual(challenges[0], challenges[1]);
+  });
+});
+
+describe("app pairing (npx junis --pair)", () => {
+  test("the code goes to the callback, grouped for reading, and no browser is opened", async () => {
+    let spawned = 0;
+    const previousSpawn = childProcess.spawn;
+    (childProcess as { spawn: unknown }).spawn = () => { spawned += 1; return { unref() {}, once() {} }; };
+    let browserUri: string | null = null;
+    const shown: { code: string; ttl: number }[] = [];
+    const polled: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/auth/device/start")) {
+        return new Response(JSON.stringify({ device_code: "ABCDEFGHJK", verification_uri: "https://junis.test/auth/device?code=ABCDEFGHJK", expires_in: 300, interval: 0 }), { status: 200 });
+      }
+      polled.push(url);
+      return new Response(JSON.stringify({ token: "DEVICE-JWT", device_key: "dk-1", agent_id: "a-1", agent_name: "Helper" }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const result = await authenticate("Test Mac", "macos", (uri) => { browserUri = uri; }, undefined, undefined, undefined, undefined,
+        { onPairingCode: (code, ttl) => shown.push({ code, ttl }) });
+      assert.equal(result.token, "DEVICE-JWT");
+      assert.deepEqual(shown, [{ code: "ABCDE-FGHJK", ttl: 300 }]);
+      assert.equal(browserUri, null, "the junis.ai page is not announced");
+      assert.equal(spawned, 0, "and not opened: an app's user has no login there");
+      assert.ok(polled[0].endsWith("/api/auth/device/poll?code=ABCDEFGHJK"), "polling uses the code as the server issued it");
+    } finally {
+      (childProcess as { spawn: unknown }).spawn = previousSpawn;
+    }
+  });
+
+  test("without the option the browser flow is unchanged", async () => {
+    let browserUri: string | null = null;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/start")) return new Response(JSON.stringify({ device_code: "C", verification_uri: "https://junis.test/x", expires_in: 30, interval: 0 }), { status: 200 });
+      return new Response(JSON.stringify({ token: "t", device_key: "d" }), { status: 200 });
+    }) as typeof fetch;
+    await authenticate("a", "macos", (uri) => { browserUri = uri; });
+    assert.ok(browserUri && String(browserUri).endsWith("/x"), "the sign-in page is announced (its origin follows the configured server)");
+  });
+
+  test("formatPairingCode", () => {
+    assert.equal(formatPairingCode("ABCDEFGHJK"), "ABCDE-FGHJK");
+    assert.equal(formatPairingCode("abcd-efgh"), "ABCD-EFGH");
+    assert.equal(formatPairingCode("ABCDEFGHJ"), "ABCDE-FGHJ");
+    assert.equal(formatPairingCode("SHORT"), "SHORT");
   });
 });

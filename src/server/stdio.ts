@@ -7,9 +7,10 @@ import { NotebookTools } from "../tools/notebook.js";
 import { DeviceTools } from "../tools/device.js";
 import { fileURLToPath } from "url";
 import { VERSION } from "./version.js";
+import { gateTools } from "./permissions.js";
 
 export async function startStdioServer(): Promise<void> {
-  const server = new McpServer({ name: "junis", version: VERSION });
+  const server = gateTools(new McpServer({ name: "junis", version: VERSION }));
 
   const fsTools = new FilesystemTools();
   fsTools.register(server);

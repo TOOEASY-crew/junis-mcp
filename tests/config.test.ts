@@ -110,3 +110,18 @@ describe("config file permissions (owner only)", { skip: process.platform === "w
     assert.equal(fs.existsSync(configDir), false, "does not create the dir by itself");
   });
 });
+
+describe("app pairing flag", () => {
+  test("paired_with_app is saved with the credentials and removed with them", () => {
+    cfg.saveLocalServerSettings({ local_port: 4321 });
+    cfg.saveConfig({ ...creds, paired_with_app: true });
+    assert.equal(cfg.loadConfig()?.paired_with_app, true);
+    cfg.clearConfig();
+    assert.equal(cfg.loadConfig(), null);
+    const raw = JSON.parse(fs.readFileSync(configFile, "utf-8"));
+    assert.equal("paired_with_app" in raw, false, "a later junis.ai login on this machine must not inherit the flag");
+    assert.equal(raw.local_port, 4321);
+    cfg.saveConfig(creds);
+    assert.equal(cfg.loadConfig()?.paired_with_app, undefined);
+  });
+});

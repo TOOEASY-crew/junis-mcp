@@ -199,6 +199,20 @@ address requires a bearer token. Even without a token, requests that come from a
 an `Origin` header) are refused, so a page open in your browser cannot call the tools. The `Host`
 header is checked on every request.
 
+### Connecting from an app built on Junis
+
+If you use an app that runs on Junis (you have an account in that app, not at junis.ai), connect this
+computer with a code instead of a junis.ai login:
+
+```bash
+npx junis policy --folders ~/Documents/Assistant   # recommended first: share one folder, nothing else
+npx junis --pair                                   # shows a code; enter it in the app ("Connect my computer")
+```
+
+The code works for five minutes and connects the computer to the account of whoever enters it, so give it
+to nobody. The computer is used only in your own conversations in that app. Disconnect with
+`npx junis logout`, or from the app.
+
 ### Policy file
 
 `~/.junis/policy.json` is optional. A missing or invalid file means the defaults below. The file is
@@ -222,7 +236,9 @@ that names the rule.
     "~/.mozilla/firefox/**/cookies.sqlite", "~/.mozilla/firefox/**/logins.json"
   ],
   "deny_command_patterns": [],
-  "builtin_command_guards": true
+  "builtin_command_guards": true,
+  "allowed_paths": [],
+  "deny_tools": []
 }
 ```
 
@@ -233,11 +249,32 @@ that names the rule.
 | `builtin_command_guards` | `execute_command`, `cron_create` | On by default. Refuses only destructive forms: `rm -rf /`, `mkfs`, `dd … of=/dev/…`, the fork bomb and redirects to a raw disk device. |
 | `read_only` | `write_file`, `edit_block`, `execute_command`, `cron_create`, `cron_delete`, `kill_process`, `browser_upload`, `share_file`, `notebook_edit_cell`, `notebook_add_cell`, `notebook_delete_cell`, `notebook_execute` | `true` refuses these 12 tools. |
 
+| `allowed_paths` | every tool | Folders, not patterns. Empty (the default) means no folder limit. With one or more folders the device is in **shared-folders mode**: `read_file`, `write_file`, `edit_block`, `list_directory`, `search_code`, `share_file`, `notebook_read` and the notebook cell editors work only inside those folders (symbolic links are followed, so a link cannot lead out; `~/.junis` is never shared), `notification_send` still works, and every other tool is refused, because a shell command, a scheduled job, notebook execution, the browser, desktop control, the clipboard, the camera or the screen could reach files outside. |
+| `deny_tools` | every tool | Tool names this device never runs: an exact name (`execute_command`) or a prefix (`desktop_*`). Checked before the tool starts, for browser, desktop and device tools too. |
+
+Set these from the command line; the change applies from the next tool call:
+
+```bash
+npx junis policy                                   # show what is in effect
+npx junis policy --folders ~/Documents/Assistant   # share only this folder
+npx junis policy --all-folders                     # remove the folder limit
+npx junis policy --deny-tools execute_command "desktop_*"
+npx junis policy --allow-all-tools
+```
+
+Shared-folders mode is the setting for a personal assistant app: the assistant can keep and read files in
+one folder and can do nothing else on the computer.
+
+**Asking before a tool runs** is not done on the device. On junis.ai an admin marks tools of a device
+link as "ask first" for an agent; the person then gets an approval card in the conversation, and a run
+with nobody to answer (a schedule) does not run the tool. Use `deny_tools` for tools this computer
+should never run whoever asks.
+
 What the policy file does not cover:
 
 - Path rules check the path a file tool is given. They do not look inside shell commands, so
   `execute_command` can still read a listed file unless a command rule or `read_only` stops it.
-- `write_file` is not path-checked. `list_directory` lists the names inside a directory unless the
+- Without `allowed_paths`, `write_file` is not path-checked. `list_directory` lists the names inside a directory unless the
   directory itself is denied (with the defaults, `~/.ssh` can be listed; only the key files in it are denied).
 - Browser, desktop, clipboard, camera, screen, location, audio and notification tools are not limited by
   the policy file, including with `read_only: true`, except `browser_upload` and the URL given to
@@ -245,8 +282,8 @@ What the policy file does not cover:
   `browser_click` or a script run with `browser_evaluate`, is not checked.
 - `browser_cookies` and `browser_storage` read the cookies and site storage of the profile the browser
   runs with, whatever the path rules say.
-- Unless `read_only` is true, an agent can rewrite `~/.junis/policy.json` or the audit log with
-  `write_file` or a command.
+- Unless `read_only` is true or `allowed_paths` is set, an agent can rewrite `~/.junis/policy.json` or
+  the audit log with `write_file` or a command.
 
 For a hard boundary, run `junis` under a separate OS user account that cannot see your private files.
 

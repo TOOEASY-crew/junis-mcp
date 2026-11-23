@@ -6,7 +6,7 @@ import { NotebookTools } from "../tools/notebook.js";
 import { DeviceTools } from "../tools/device.js";
 import { ensurePeekaboo } from "../setup/peekaboo-installer.js";
 import { DesktopTools } from "../tools/desktop.js";
-import { toolPermissions, checkPermission } from './permissions.js';
+import { toolPermissions, checkPermission, gateTools } from './permissions.js';
 import { RelayClient } from "../relay/client.js";
 import { listenLocalHttpServer, type LocalHttpServerHandle } from "./http.js";
 import { setRelayTarget, handleMCPRequest } from "./loopback-client.js";
@@ -32,10 +32,10 @@ export function setRelayClient(client: RelayClient): void {
  * instance is reused and only re-registered on each McpServer.
  */
 function createMcpServer(): McpServer {
-  const server = new McpServer({
+  const server = gateTools(new McpServer({
     name: "junis",
     version: VERSION,
-  });
+  }));
 
   // Register file/shell tools (no instance cost)
   const fsTools = new FilesystemTools();
