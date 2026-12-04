@@ -8,6 +8,7 @@ import { auditLog, summarizeArgs } from "../server/audit.js";
 import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
+  MAX_FIXED_WAIT_MS,
   MIN_WAIT_TIMEOUT_MS,
   asReadyState,
   describeDegradedWait,
@@ -363,7 +364,7 @@ export class BrowserTools {
         textGone: z.string().optional().describe("Wait until this text disappears from the page"),
         url: z.string().optional().describe("Wait until URL matches this glob pattern (e.g. '**/dashboard', '**/success')"),
         loadState: z.enum(["load", "domcontentloaded", "networkidle"]).optional().describe("Wait for page load state: 'load' (full), 'domcontentloaded' (DOM ready), 'networkidle' (no pending requests — may never happen on ad-heavy pages; then the tool returns best-effort success once the document is loaded)"),
-        timeMs: z.number().optional().describe("Fixed wait in milliseconds — use as last resort when other conditions don't apply"),
+        timeMs: z.number().max(MAX_FIXED_WAIT_MS).optional().describe(`Fixed wait in milliseconds (at most ${MAX_FIXED_WAIT_MS}) — use as last resort when other conditions don't apply`),
         timeoutMs: z.number().int().min(MIN_WAIT_TIMEOUT_MS).max(MAX_WAIT_TIMEOUT_MS).optional().describe(`Max time in ms to wait for text/textGone/url/loadState before giving up (default ${DEFAULT_WAIT_TIMEOUT_MS})`),
       },
       ({ text, textGone, url, loadState, timeMs, timeoutMs }) => this.withLock(async () => {

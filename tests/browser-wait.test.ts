@@ -3,6 +3,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_WAIT_TIMEOUT_MS,
+  MAX_FIXED_WAIT_MS,
   asReadyState,
   describeDegradedWait,
   isTimeoutError,
@@ -159,5 +160,36 @@ describe("browser_wait handler", () => {
     const res = await wait({ timeMs: 10 });
     assert.deepEqual(calls, [{ timeMs: 10 }]);
     assert.match(res.content[0].text, /^Wait condition met/);
+  });
+});
+
+// ── The fixed delay has a ceiling: the wait holds the browser lock, so an unbounded value would block every other browser tool ──
+describe("browser_wait timeMs ceiling", () => {
+  function waitSchema(): Record<string, { safeParse: (v: unknown) => { success: boolean } }> {
+    let schema: unknown;
+    const stubServer = {
+      tool: (name: string, _desc: unknown, s: unknown) => { if (name === "browser_wait") schema = s; },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    new BrowserTools().register(stubServer as any);
+    assert.ok(schema, "browser_wait must be registered");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return schema as any;
+  }
+
+  test("values up to 30 minutes are accepted exactly as before", () => {
+    const timeMs = waitSchema().timeMs;
+    for (const v of [0, 10, 1_000, 120_000, 600_000, MAX_FIXED_WAIT_MS]) {
+      assert.equal(timeMs.safeParse(v).success, true, String(v));
+    }
+    assert.equal(timeMs.safeParse(undefined).success, true);
+    assert.equal(MAX_FIXED_WAIT_MS, 1_800_000);
+  });
+
+  test("a longer wait is refused before the browser lock is taken", () => {
+    const timeMs = waitSchema().timeMs;
+    for (const v of [MAX_FIXED_WAIT_MS + 1, 3_600_000, Number.MAX_SAFE_INTEGER, Infinity]) {
+      assert.equal(timeMs.safeParse(v).success, false, String(v));
+    }
   });
 });

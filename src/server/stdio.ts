@@ -1,16 +1,14 @@
 #!/usr/bin/env node
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { FilesystemTools } from "../tools/filesystem.js";
 import { BrowserTools } from "../tools/browser.js";
 import { NotebookTools } from "../tools/notebook.js";
 import { DeviceTools } from "../tools/device.js";
 import { fileURLToPath } from "url";
-import { VERSION } from "./version.js";
-import { gateTools } from "./permissions.js";
+import { createJunisServer } from "./tool-annotations.js";
 
 export async function startStdioServer(): Promise<void> {
-  const server = gateTools(new McpServer({ name: "junis", version: VERSION }));
+  const server = createJunisServer();
 
   const fsTools = new FilesystemTools();
   fsTools.register(server);

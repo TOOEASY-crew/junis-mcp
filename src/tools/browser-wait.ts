@@ -13,6 +13,9 @@ export const DEFAULT_WAIT_TIMEOUT_MS = 20_000;
 /** Same as browserclaw normalizeTimeoutMs's floor (500ms) and ceiling (120,000ms). */
 export const MIN_WAIT_TIMEOUT_MS = 500;
 export const MAX_WAIT_TIMEOUT_MS = 120_000;
+/** Ceiling of the fixed delay `timeMs` (30 minutes). The wait holds the browser lock, so no other browser tool runs meanwhile;
+ *  30 minutes is also the longest a device tool call may take on the Junis platform, so a longer wait could never return there. */
+export const MAX_FIXED_WAIT_MS = 1_800_000;
 
 /** Whether this is a Playwright timeout error: "Timeout 20000ms exceeded." / "Timeout … exceeded" / "timed out" and similar. */
 export function isTimeoutError(err: unknown): boolean {

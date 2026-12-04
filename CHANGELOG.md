@@ -21,6 +21,25 @@
   `--deny-tools`, `--allow-all-tools`), keeping every other key of the file; a file it cannot parse is not
   overwritten. `npx junis status` adds the limits when any is set.
 
+- `browser_wait`: the fixed delay `timeMs` is now limited to 1,800,000 ms (30 minutes). The wait holds the browser
+  lock, so a larger value blocked every other browser tool for that long; 30 minutes is also the longest a device
+  tool call can take on the Junis platform. Values up to the limit behave as before; a larger one is refused with
+  a validation error that names the limit.
+
+- **Tool annotations and server instructions.** Every tool now declares a title and the four MCP hints
+  (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and the server sends `instructions`
+  on connect: it operates this computer, the actions are real, what the policy file can refuse, and how to
+  run a long command in the background. Ten tools are read-only (`read_file`, `list_directory`,
+  `search_code`, `list_processes`, `cron_list`, `notebook_read`, `browser_snapshot`, `browser_wait`,
+  `desktop_list_apps`, `desktop_list_windows`); a tool with a mode argument is classed by its most
+  dangerous mode, so `browser_screenshot` (can write to a path) and `browser_cookies` (can clear) are not.
+  `clipboard_read` and `location_get` change nothing but are not marked read-only either, because they
+  return what may be a password or is personal data. Tool names, descriptions, input schemas and results
+  are unchanged.
+  A client that asks before destructive tools — on junis.ai, an organization's "ask before write" or
+  "read only" tool rule — will now ask for, or block, browser and desktop actions it let through or only
+  asked about before, and will let the ten read-only tools run. See `docs/TOOLS.md`, "Annotations".
+
 ### Changed
 - The "confirm" level in the permission table is documented as what it is: the device runs those tools
   without asking, and approval before a call is done on junis.ai (an agent's device link lists the tools

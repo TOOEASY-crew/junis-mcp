@@ -84,3 +84,22 @@ Native app automation through peekaboo: `desktop_see`, `desktop_screenshot`, `de
 `desktop_type`, `desktop_paste`, `desktop_hotkey`, `desktop_press`, `desktop_scroll`, `desktop_move`,
 `desktop_drag`, `desktop_open_app`, `desktop_app_quit`, `desktop_window`, `desktop_dialog`,
 `desktop_clipboard`, `desktop_menu`, `desktop_list_apps`, `desktop_list_windows`, `desktop_open_url`.
+
+## Annotations
+
+Every tool declares a title and the four MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint`), and the server sends `instructions` when a client connects. Clients use the hints to
+decide what may run without asking. A tool with a mode argument is classed by its most dangerous mode:
+`browser_screenshot` can write to a path, `browser_cookies` can clear the cookies. The table is in
+[`src/server/tool-annotations.ts`](../src/server/tool-annotations.ts).
+
+- **Read-only** (`readOnlyHint: true`): `read_file`, `list_directory`, `search_code`, `list_processes`, `cron_list`, `notebook_read`, `browser_snapshot`, `browser_wait`, `desktop_list_apps`, `desktop_list_windows`.
+- **Not read-only, not destructive** (`readOnlyHint: false`, `destructiveHint: false`): `share_file`, `notebook_add_cell`, `notification_send`, `audio_play`, `clipboard_read`, `location_get`, `browser_hover`, `desktop_see`, `desktop_screenshot`, `desktop_scroll`, `desktop_move`.
+- Every other tool has `destructiveHint: true`: it can delete or overwrite data, run code or a command, end a
+  process or close an app, or send clicks, keys or text to an interface that may do any of those.
+
+Four tools change no data and are still not marked read-only. `clipboard_read` and `location_get` return
+what may be a password or is personal data, so a client that asks before anything not read-only keeps
+asking for them. `desktop_see` and `desktop_screenshot` may bring the target window to the front
+(peekaboo's default). The hints describe the tools; they do not restrict them. What this computer refuses
+is set in the [policy file](../README.md#policy-file).

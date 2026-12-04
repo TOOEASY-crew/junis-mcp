@@ -1,16 +1,16 @@
 // src/server/mcp.ts
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { FilesystemTools } from "../tools/filesystem.js";
 import { BrowserTools } from "../tools/browser.js";
 import { NotebookTools } from "../tools/notebook.js";
 import { DeviceTools } from "../tools/device.js";
 import { ensurePeekaboo } from "../setup/peekaboo-installer.js";
 import { DesktopTools } from "../tools/desktop.js";
-import { toolPermissions, checkPermission, gateTools } from './permissions.js';
+import { toolPermissions, checkPermission } from './permissions.js';
 import { RelayClient } from "../relay/client.js";
 import { listenLocalHttpServer, type LocalHttpServerHandle } from "./http.js";
 import { setRelayTarget, handleMCPRequest } from "./loopback-client.js";
-import { VERSION } from "./version.js";
+import { createJunisServer } from "./tool-annotations.js";
 
 // Browser tools are created once globally because Playwright initialization is expensive
 let globalBrowserTools: BrowserTools | null = null;
@@ -32,10 +32,8 @@ export function setRelayClient(client: RelayClient): void {
  * instance is reused and only re-registered on each McpServer.
  */
 function createMcpServer(): McpServer {
-  const server = gateTools(new McpServer({
-    name: "junis",
-    version: VERSION,
-  }));
+  // Server instructions, the policy gate and the tool annotations (title + hints) — see tool-annotations.ts
+  const server = createJunisServer();
 
   // Register file/shell tools (no instance cost)
   const fsTools = new FilesystemTools();
